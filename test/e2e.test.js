@@ -139,6 +139,7 @@ test('e2e: several files travel in one transfer and are checked and saved one by
     // a single file afterwards must not show the old list
     await h.page.click('#tab-send');
     await sendFile(h.page, { name: 'one.bin', buffer: randomBytes(900, 5) });
+    await h.page.waitForFunction(() => document.querySelector('#s-name').textContent === 'one.bin');   // the old stream runs until then
     assert.equal(await h.page.isHidden('#s-list'), true);
     await h.page.click('#tab-recv');
     await h.page.click('#btn-reset');
