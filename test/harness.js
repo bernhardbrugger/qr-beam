@@ -75,11 +75,11 @@ function installFakeCamera({ bd, camSize }) {
 export const setSlider = (page, sel, value) =>
   page.$eval(sel, (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, String(value));
 
-export async function sendFile(page, { name = 'data.bin', mimeType = 'application/octet-stream', buffer, fps, blockSize, ecc }) {
+export async function sendFile(page, { name = 'data.bin', mimeType = 'application/octet-stream', buffer, files, fps, blockSize, ecc }) {
   if (blockSize) await setSlider(page, '#bs', blockSize);
   if (fps) await setSlider(page, '#fps', fps);
   if (ecc) await page.$eval('#ecc', (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); }, ecc);
-  await page.setInputFiles('#file', { name, mimeType, buffer: Buffer.from(buffer) });
+  await page.setInputFiles('#file', files ?? { name, mimeType, buffer: Buffer.from(buffer) });
   await page.waitForSelector('#s-state[data-state="running"]');
 }
 

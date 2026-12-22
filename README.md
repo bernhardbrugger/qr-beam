@@ -26,10 +26,11 @@ app: HTML, CSS, JavaScript and both libraries are inline, there are no CDNs and 
 
 1. Open the page on **both** devices. The receiving device needs a camera, and browsers only
    allow camera access on **HTTPS or `http://localhost`** (the live demo is HTTPS).
-2. **Send:** drop a file on the page (or tap to choose one). The QR stream starts immediately.
+2. **Send:** drop one or more files on the page (or tap to choose them). The QR stream starts immediately.
 3. **Receive:** open the *Receive* tab, tap *Start camera*, hold the phone steady and aim it at the
    sender's screen. Frames can be missed freely; the progress bar and block map fill up.
-4. When the SHA-256 matches, tap *Download*. The file keeps its original name.
+4. When the SHA-256 matches, tap *Download*. The file keeps its original name. Several files are listed
+   with the result of their own SHA-256 check; save them one by one or all together as a ZIP.
 
 Fully offline: save `index.html`, then serve it from the machine itself, e.g.
 `python -m http.server 8000` and open `http://localhost:8000`. Nothing is ever fetched or uploaded.
@@ -79,6 +80,15 @@ QR codes use byte mode, error correction L (default) or M. Big-endian:
 
 Frame 0 and every 16th frame afterwards are metadata packets (about 6 % of the stream), so a
 receiver learns the file name and full SHA-256 within about a second and a half at 12 fps.
+
+### Several files
+
+Two or more files are packed into one uncompressed ZIP before sending, so the packet format does not
+change. Its metadata carries the type `application/x-qrbeam-bundle+zip`, and each entry has an extra
+field (`0x5142`) with the file's own SHA-256 and MIME type. The receiver first checks the whole
+transfer, then unpacks it and hashes every file again; a file that does not match is marked and not
+offered. Files with the same name (phones like to call every photo `image.jpg`) become `image.jpg`,
+`image (2).jpg` and so on. A receiver page from before this feature saves the plain ZIP instead.
 
 ## Measured numbers
 
@@ -141,6 +151,9 @@ rather than by the sender's frame rate.
   fails it three times in a row while jsQR succeeds, the receiver switches to jsQR for good. This
   logic is tested against simulated detectors only, not against a real one.
 * iOS Safari has no `BarcodeDetector`; jsQR is used there (also untested on a real device).
+* **Several files arrive together, not one after the other.** They are one fountain-coded transfer, so
+  nothing can be saved until all of it is there, and the size limit above applies to the sum. Folders
+  cannot be sent, only the files inside them.
 * One transfer at a time: the receiver locks onto the first file it sees; use *Reset* to switch.
   One sender can feed any number of receivers at once.
 * The wire format is version 1 and may still change; sender and receiver must run the same version.
@@ -162,7 +175,7 @@ npm run vendor        # refresh the inlined libraries from node_modules
 | Path | What |
 |---|---|
 | `index.html` | the whole app (`#qrbeam-core` = protocol + fountain code, `#qrbeam-app` = UI) |
-| `test/core.test.js` | Node tests: fountain code with 30 % loss for many sizes (0 B, 1 B, ...), packet format, SHA-256, QR byte-mode round trip |
+| `test/core.test.js` | Node tests: fountain code with 30 % loss for many sizes (0 B, 1 B, ...), packet format, SHA-256, bundles of several files, QR byte-mode round trip |
 | `test/e2e.test.js` | Playwright: sender canvas → jsQR → session, and a fake camera filming the sender through the real UI |
 | `scripts/` | screenshots, benchmark, library vendoring |
 

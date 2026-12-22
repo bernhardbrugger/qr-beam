@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { randomBytes } from './helpers.js';
+import { loadCore, randomBytes } from './helpers.js';
 import { launch, sendFile } from './harness.js';
 
 const sha256 = (u8) => createHash('sha256').update(u8).digest('hex');
@@ -92,6 +92,77 @@ test('e2e: after Reset the receiver takes a second, different file', { timeout: 
     assert.equal(await h.page.textContent('#res-name'), 'two.txt');
     const [dl] = await Promise.all([h.page.waitForEvent('download'), h.page.click('#btn-dl')]);
     assert.equal(sha256(await readFile(await dl.path())), sha256(second));
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: several files travel in one transfer and are checked and saved one by one', { timeout: 180000 }, async () => {
+  const h = await launch({ viewport: { width: 390, height: 844 } });
+  try {
+    const long = 'a-very-long-file-name-without-any-space-'.repeat(3) + '.bin';
+    const files = [
+      { name: 'image.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(randomBytes(6000, 1)) },
+      { name: 'image.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(randomBytes(3000, 2)) },
+      { name: long, mimeType: '', buffer: Buffer.from(randomBytes(500, 3)) },
+      { name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) },
+    ];
+    const names = ['image.jpg', 'image (2).jpg', long, 'empty.txt'];
+    const fits = async (where) => assert.ok(await h.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), where + ' overflows');
+    await sendFile(h.page, { files, fps: 20 });
+    assert.equal(await h.page.textContent('#s-name'), '4 files');
+    assert.equal(await h.page.locator('#s-list li').count(), 4);
+    await fits('sender');
+    const qr = await h.page.locator('#qr').boundingBox();
+    assert.ok(qr.y + qr.height <= 844, 'the file list must not push the QR code off the screen');
+    await h.page.evaluate(() => window.__pump({ drop: 0.15 }));
+    await h.page.click('#tab-recv');
+    await h.page.click('#btn-cam');
+    await h.page.waitForSelector('#result:not([hidden])', { timeout: 150000 });
+    assert.match(await h.page.textContent('#res-title'), /verified/i);
+    assert.match(await h.page.textContent('#r-status'), /All 4 files/);
+    await fits('receiver');
+    const save = async (loc) => {
+      const [dl] = await Promise.all([h.page.waitForEvent('download'), loc.click()]);
+      return { name: dl.suggestedFilename(), data: await readFile(await dl.path()) };
+    };
+    for (let i = 0; i < files.length; i++) {
+      const got = await save(h.page.locator('#res-list li').nth(i).locator('button'));
+      assert.equal(got.name, names[i]);
+      assert.equal(sha256(got.data), sha256(files[i].buffer), names[i]);
+    }
+    const zip = await save(h.page.locator('#btn-dl'));
+    assert.equal(zip.name, 'qr-beam-4-files.zip');
+    const inside = await loadCore().unpackBundle(new Uint8Array(zip.data));
+    assert.deepEqual(inside.map((f) => f.name), names);
+    inside.forEach((f, i) => assert.equal(sha256(f.data), sha256(files[i].buffer)));
+
+    // a single file afterwards must not show the old list
+    await h.page.click('#tab-send');
+    await sendFile(h.page, { name: 'one.bin', buffer: randomBytes(900, 5) });
+    assert.equal(await h.page.isHidden('#s-list'), true);
+    await h.page.click('#tab-recv');
+    await h.page.click('#btn-reset');
+    await h.page.click('#btn-cam');
+    await h.page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+    assert.equal(await h.page.textContent('#res-name'), 'one.bin');
+    assert.equal(await h.page.isHidden('#res-list'), true);
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: an unreadable item (a dropped folder) is named and nothing is sent half', async () => {
+  const h = await launch();
+  try {
+    await h.page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['ok'], 'ok.txt')); dt.items.add(new File(['x'], 'holiday'));
+      const read = File.prototype.arrayBuffer;           // browsers reject like this for a folder
+      File.prototype.arrayBuffer = function () { return this.name === 'holiday' ? Promise.reject(new DOMException('', 'NotFoundError')) : read.call(this); };
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await h.page.waitForSelector('#s-error:not([hidden])');
+    assert.match(await h.page.textContent('#s-error'), /"holiday"/);
+    assert.equal(await h.page.isHidden('#send-stage'), true);
     assert.deepEqual(h.errors, []);
   } finally { await h.close(); }
 });

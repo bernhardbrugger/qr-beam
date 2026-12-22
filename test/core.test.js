@@ -155,6 +155,56 @@ test('verify() reports a short (32-bit) check when metadata never arrived, and c
   assert.equal((await s.verify()).ok, false);
 });
 
+const bundleInput = () => [
+  { name: 'notes.txt', mime: 'text/plain', mtime: new Date(2026, 11, 22, 18, 30, 10).getTime(), data: randomBytes(1500, 1) },
+  { name: 'Übung – 数据.bin', mime: '', mtime: 0, data: randomBytes(700, 2) },
+  { name: 'empty', mime: 'application/x-empty', mtime: 0, data: new Uint8Array(0) },
+];
+
+test('bundle: names, types, times and bytes of several files survive, each with its own SHA-256', async () => {
+  const input = bundleInput(), out = await core.unpackBundle(await core.packBundle(input));
+  assert.deepEqual(out.map((f) => f.name), input.map((f) => f.name));
+  assert.deepEqual(out.map((f) => f.mime), input.map((f) => f.mime));
+  assert.equal(out[0].mtime, input[0].mtime);
+  out.forEach((f, i) => { assert.deepEqual(f.data, input[i].data); assert.deepEqual(f.digest, sha(input[i].data)); assert.equal(f.ok, true); });
+});
+
+test('bundle: equal names are kept apart, also when they differ only in case', async () => {
+  const data = Uint8Array.of(1), names = ['image.jpg', 'image.jpg', 'IMAGE.JPG', 'image (2).jpg', 'README', 'README'];
+  const out = await core.unpackBundle(await core.packBundle(names.map((name) => ({ name, data }))));
+  assert.deepEqual(out.map((f) => f.name), ['image.jpg', 'image (2).jpg', 'IMAGE (3).JPG', 'image (2) (2).jpg', 'README', 'README (2)']);
+});
+
+test('bundle: a damaged file is flagged, the others stay usable', async () => {
+  const input = bundleInput(), zip = await core.packBundle(input);
+  zip[Buffer.from(zip).indexOf(input[0].data) + 5] ^= 1;   // a byte inside the first file
+  assert.deepEqual((await core.unpackBundle(zip)).map((f) => f.ok), [false, true, true]);
+});
+
+test('bundle: a sender cannot smuggle in paths', async () => {
+  const zip = await core.packBundle([{ name: 'aa/bb/evil.txt', data: Uint8Array.of(1) }]);
+  const at = Buffer.from(zip).lastIndexOf('aa_bb_evil.txt');
+  assert.ok(at > 0, 'the sender already flattens the path');
+  zip.set(new TextEncoder().encode('../../evil.txt'), at);         // what a hostile sender would write
+  assert.equal((await core.unpackBundle(zip))[0].name, '_.._evil.txt');
+});
+
+test('bundle: anything packBundle did not write is refused, not guessed at', async () => {
+  const zip = await core.packBundle(bundleInput()), dv = new DataView(zip.buffer);
+  for (const n of [0, 21, 22, 100, zip.length - 1]) assert.equal(await core.unpackBundle(zip.subarray(0, n)), null, `cut to ${n} B`);
+  assert.equal(await core.unpackBundle(randomBytes(5000, 9)), null);
+  const second = dv.getUint32(zip.length - 6, true) + 46 + 9 + 36 + 10;      // directory entry of the second file
+  assert.equal(dv.getUint32(second, true), 0x02014B50);
+  for (const [what, off, value] of [['overlapping files', 42, 0], ['size beyond the end', 24, 0xFFFFFFFF], ['name beyond the end', 28, 0xFFFF]]) {
+    const bad = zip.slice(); new DataView(bad.buffer).setUint32(second + off, value, true);
+    assert.equal(await core.unpackBundle(bad), null, what);
+  }
+  // A huge first file whose neighbour claims to start right behind it: consistent, but outside the data.
+  const huge = zip.slice(), hv = new DataView(huge.buffer), size = 0x7FFFFFFF;
+  hv.setUint32(second - 46 - 9 - 36 - 10 + 24, size, true); hv.setUint32(second + 42, 30 + 9 + 46 + size, true);
+  assert.equal(await core.unpackBundle(huge), null);
+});
+
 test('overhead: packets needed vs. K (informational, with sanity bounds)', async () => {
   const rows = [];
   for (const [k, trials] of [[2, 40], [10, 40], [50, 40], [200, 20], [1000, 8], [4000, 3]]) {

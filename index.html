@@ -110,7 +110,7 @@ body::before {  /* film grain */
 .field input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
 .field select { background: var(--ink); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 8px; }
 .hint { color: var(--faint); font-size: 12.5px; margin: 0 0 14px; }
-.error { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,111,97,.4); background: rgba(255,111,97,.08); color: var(--err); font-size: 14px; }
+.error { margin: 12px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,111,97,.4); background: rgba(255,111,97,.08); color: var(--err); font-size: 14px; }
 
 .notice { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; padding: 11px 13px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--dim); font-size: 13.5px; }
 .notice b { color: var(--text); font-weight: 600; } .notice svg { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--accent); }
@@ -154,6 +154,13 @@ body::before {  /* film grain */
 .result .rname { font: 600 18px/1.3 var(--mono); word-break: break-all; }
 .result .rmeta { margin: 6px 0 14px; font: 12px/1.6 var(--mono); color: var(--dim); word-break: break-all; }
 .result .btn { width: 100%; }
+.flist { list-style: none; margin: 0 0 14px; padding: 0; max-height: 264px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.flist li { display: flex; align-items: center; gap: 12px; padding: 9px 12px; font: 13px/1.4 var(--mono); }
+.flist li + li { border-top: 1px solid var(--line); }
+.flist .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.flist small { display: block; color: var(--dim); font-size: 11.5px; }
+.flist .bad small { color: var(--err); }
+.result .flist .btn { width: auto; min-height: 44px; padding: 10px 12px; font-size: 12px; }
 footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font: 12px/1.7 var(--mono); }
 footer a { color: var(--dim); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -182,11 +189,13 @@ footer a { color: var(--dim); }
     <!-- ============ SEND ============ -->
     <section id="panel-send" role="tabpanel" aria-labelledby="tab-send">
       <label class="drop" id="drop" for="file">
-        <input id="file" type="file">
+        <input id="file" type="file" multiple>
         <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 33V8M14 18l10-10 10 10M8 30v8a2 2 0 0 0 2 2h28a2 2 0 0 0 2-2v-8"/></svg>
-        <span class="big">Drop a file <em>here</em></span>
-        <span class="sub">or tap to choose one. It is read in your browser and never uploaded.</span>
+        <span class="big">Drop files <em>here</em></span>
+        <span class="sub">or tap to choose one or more. They are read in your browser and never uploaded.</span>
       </label>
+
+      <p class="error" id="s-error" role="alert" hidden></p>
 
       <div id="send-stage" hidden>
         <div class="filecard">
@@ -200,9 +209,9 @@ footer a { color: var(--dim); }
         <div class="strip"><span id="s-frame">frame 0</span><span id="s-kind"></span><span id="s-state" data-state="paused">paused</span></div>
         <div class="row">
           <button type="button" class="btn primary" id="btn-send">Pause</button>
-          <button type="button" class="btn" id="btn-newfile">Other file</button>
+          <button type="button" class="btn" id="btn-newfile">Other files</button>
         </div>
-        <p class="error" id="s-error" hidden></p>
+        <ul class="flist" id="s-list" aria-label="Files in this transfer" tabindex="0" hidden></ul>
         <details class="settings">
           <summary>Settings</summary>
           <div class="field"><label for="bs">Block size</label><output id="bs-out"></output><input type="range" id="bs" min="100" max="1500" step="50" value="600"></div>
@@ -245,6 +254,7 @@ footer a { color: var(--dim); }
         <h3 id="res-title">Received</h3>
         <div class="rname" id="res-name"></div>
         <div class="rmeta" id="res-meta"></div>
+        <ul class="flist" id="res-list" aria-label="Received files" tabindex="0" hidden></ul>
         <button type="button" class="btn primary" id="btn-dl">Download</button>
       </div>
     </section>
@@ -12832,6 +12842,80 @@ const QRBeamCore = (() => {
     };
   }
 
+  // ---- several files in one transfer --------------------------------------------
+  // They travel as one uncompressed ZIP, so the packet format stays the same and any unzip tool can open
+  // the result. Every entry has an extra field (0x5142) = sha256[32] | utf-8 MIME type, in
+  // both of its headers: with only one, Info-ZIP's unzip complains about names that are not ASCII.
+  const BUNDLE_MIME = 'application/x-qrbeam-bundle+zip', X_FIELD = 0x5142;
+  const cleanName = (name) => (name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim().slice(0, 200);
+  function dosTime(ms) {
+    const d = new Date(ms || 0), y = d.getFullYear();
+    if (!(y >= 1980 && y <= 2107)) return { date: 0x21, time: 0 };        // 1 January 1980
+    return { date: (y - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate(), time: d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1 };
+  }
+  // files: [{ name, mime, mtime, data }] -> ZIP bytes. Equal names get " (2)", " (3)" ... so none is lost.
+  async function packBundle(files) {
+    if (!files.length || files.length > 65534) throw new RangeError('a bundle holds 1 to 65534 files');
+    const used = new Set(), list = [];
+    for (const f of files) {
+      const base = cleanName(f.name) || 'file', dot = base.lastIndexOf('.');
+      let name = base;
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = dot > 0 ? base.slice(0, dot) + ' (' + n + ')' + base.slice(dot) : base + ' (' + n + ')';
+      used.add(name.toLowerCase());
+      const digest = await sha256(f.data), mime = utf8Truncate(f.mime || '', 80), extra = new Uint8Array(36 + mime.length), xv = new DataView(extra.buffer);
+      xv.setUint16(0, X_FIELD, true); xv.setUint16(2, 32 + mime.length, true);
+      extra.set(digest, 4); extra.set(mime, 36);
+      list.push({ name: utf8.encode(name), extra, data: f.data, crc: crc32(f.data, f.data.length), ...dosTime(f.mtime) });
+    }
+    const total = list.reduce((n, e) => n + 30 + 46 + 2 * (e.name.length + e.extra.length) + e.data.length, 22);
+    const out = new Uint8Array(total), dv = new DataView(out.buffer);
+    const common = (at, e) => {                       // the 26 bytes both kinds of header share
+      dv.setUint16(at, 20, true); dv.setUint16(at + 2, 0x0800, true);      // needs ZIP 2.0; names are UTF-8; stored
+      dv.setUint16(at + 6, e.time, true); dv.setUint16(at + 8, e.date, true); dv.setUint32(at + 10, e.crc, true);
+      dv.setUint32(at + 14, e.data.length, true); dv.setUint32(at + 18, e.data.length, true); dv.setUint16(at + 22, e.name.length, true); dv.setUint16(at + 24, e.extra.length, true);
+    };
+    let o = 0;
+    for (const e of list) {
+      e.at = o;
+      dv.setUint32(o, 0x04034B50, true); common(o + 4, e);
+      out.set(e.name, o + 30); out.set(e.extra, o + 30 + e.name.length); o += 30 + e.name.length + e.extra.length;
+      out.set(e.data, o); o += e.data.length;
+    }
+    const dir = o;
+    for (const e of list) {
+      dv.setUint32(o, 0x02014B50, true); dv.setUint16(o + 4, 20, true); common(o + 6, e);
+      dv.setUint32(o + 42, e.at, true);
+      out.set(e.name, o + 46); out.set(e.extra, o + 46 + e.name.length);
+      o += 46 + e.name.length + e.extra.length;
+    }
+    dv.setUint32(o, 0x06054B50, true); dv.setUint16(o + 8, list.length, true); dv.setUint16(o + 10, list.length, true);
+    dv.setUint32(o + 12, o - dir, true); dv.setUint32(o + 16, dir, true);
+    return out;
+  }
+  // Reads only what packBundle writes: files back to back, stored, nothing overlapping. Anything else -> null.
+  // Each file is hashed again and compared with the SHA-256 the sender took before packing (`ok`).
+  async function unpackBundle(zip) {
+    const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength), end = zip.length - 22, dec = new TextDecoder(), files = [];
+    if (end < 0 || dv.getUint32(end, true) !== 0x06054B50) return null;
+    const count = dv.getUint16(end + 10, true), dir = dv.getUint32(end + 16, true);
+    let c = dir, next = 0;
+    for (let i = 0; i < count; i++) {
+      if (c + 46 > end || dv.getUint32(c, true) !== 0x02014B50 || dv.getUint16(c + 10, true) !== 0) return null;
+      const size = dv.getUint32(c + 24, true), nameLen = dv.getUint16(c + 28, true), xLen = dv.getUint16(c + 30, true), x = c + 46 + nameLen;
+      const from = next + 30 + nameLen + xLen;
+      if (dv.getUint32(c + 42, true) !== next || from + size > dir || dv.getUint32(next, true) !== 0x04034B50) return null;
+      if (xLen < 36 || x + xLen > end || dv.getUint16(x, true) !== X_FIELD || dv.getUint16(x + 2, true) !== xLen - 4) return null;
+      const d = dv.getUint16(c + 14, true), t = dv.getUint16(c + 12, true), data = zip.subarray(from, from + size), digest = await sha256(data);
+      files.push({
+        name: cleanName(dec.decode(zip.subarray(c + 46, x))) || 'file', mime: dec.decode(zip.subarray(x + 36, x + xLen)),
+        mtime: new Date(1980 + (d >> 9), (d >> 5 & 15) - 1, d & 31, t >> 11, t >> 5 & 63, (t & 31) * 2).getTime(),
+        data, digest, ok: bytesEqual(digest, zip.subarray(x + 4, x + 36)),
+      });
+      next = from + size; c = x + xLen;
+    }
+    return count && next === dir && c === end ? files : null;
+  }
+
   // ---- seeded PRNG + Robust Soliton distribution ------------------------------
   function fmix32(h) {
     h ^= h >>> 16; h = Math.imul(h, 0x85EBCA6B);
@@ -13067,7 +13151,7 @@ const QRBeamCore = (() => {
     MAGIC, VERSION, HEADER_LEN, CRC_LEN, PACKET_OVERHEAD, MAX_BLOCKS, META_EVERY,
     T_DATA, T_META, crc32, sha256, sha256Js, hex, bytesEqual, blocksFor, expectedPackets,
     packPacket, parsePacket, encodeMeta, decodeMeta, makeRng, solitonThresholds, neighborsOf,
-    Encoder, Decoder, Session,
+    Encoder, Decoder, Session, BUNDLE_MIME, cleanName, packBundle, unpackBundle,
   };
 })();
 </script>
@@ -13107,7 +13191,7 @@ const QRBeamCore = (() => {
   showTab(location.hash === '#receive' ? 'receive' : 'send');
 
   // ------------------------------------------------------------------ SEND
-  const S = { file: null, data: null, digest: null, enc: null, stream: null, running: false, raf: 0, nextAt: 0, frames: 0, token: 0, wake: null };
+  const S = { file: null, list: null, data: null, digest: null, enc: null, stream: null, running: false, raf: 0, nextAt: 0, frames: 0, token: 0, wake: null };
   const qrCanvas = $('#qr'), qrCtx = qrCanvas.getContext('2d');
 
   function makeQR(bin, ecc) {
@@ -13181,7 +13265,7 @@ const QRBeamCore = (() => {
   }
   function updateSendInfo() {
     const e = S.enc;
-    $('#s-name').textContent = S.file.name;
+    $('#s-name').textContent = S.list ? S.list.length + ' files' : S.file.name;
     $('#s-size').innerHTML = '<b>' + fmtBytes(S.data.length) + '</b>';
     $('#s-blocks').innerHTML = '<b>' + e.k + '</b> blocks × ' + e.blockSize + ' B';
     const frames = Core.expectedPackets(e.k) * Core.META_EVERY / (Core.META_EVERY - 1);
@@ -13192,7 +13276,7 @@ const QRBeamCore = (() => {
     const max = Core.MAX_BLOCKS * settings.blockSize;
     if (S.data.length > max) {
       S.enc = null; S.stream = null; setRunning(false);
-      sendError('This file is too large for a block size of ' + settings.blockSize + ' B (max ' + fmtBytes(max) + '). Raise the block size in Settings or pick a smaller file.');
+      sendError((S.list ? 'These files are together' : 'This file is') + ' too large for a block size of ' + settings.blockSize + ' B (max ' + fmtBytes(max) + '). Raise the block size in Settings or send less at once.');
       return false;
     }
     S.enc = new Core.Encoder(S.data, { blockSize: settings.blockSize, name: S.file.name, mime: S.file.type || 'application/octet-stream', digest: S.digest });
@@ -13202,26 +13286,49 @@ const QRBeamCore = (() => {
     showFrame();
     return true;
   }
-  async function loadFile(file) {
+  // One <li> per file: name, a line of detail, optionally a button. Names are untrusted, so text only.
+  function fileRow(name, detail, button) {
+    const li = document.createElement('li'), n = document.createElement('span'), sub = document.createElement('small');
+    n.className = 'n'; n.textContent = name; sub.textContent = detail; n.append(sub); li.append(n);
+    if (button) li.append(button);
+    return li;
+  }
+  async function loadFiles(files) {
     const token = ++S.token;
     sendError('');
     showTab('send');
-    const data = new Uint8Array(await file.arrayBuffer());
+    const list = [];
+    for (const f of files) {
+      try { list.push({ name: f.name, mime: f.type, mtime: f.lastModified, data: new Uint8Array(await f.arrayBuffer()) }); }
+      catch (e) {
+        if (token === S.token) sendError('Could not read "' + f.name + '", so nothing new was loaded. Folders cannot be sent; choose the files inside.');
+        return;
+      }
+    }
+    const many = list.length > 1;                  // a single file travels as it is, several as one bundle
+    const data = many ? await Core.packBundle(list) : list[0].data;
     const digest = await Core.sha256(data);
     if (token !== S.token) return;
-    S.file = file; S.data = data; S.digest = digest;
+    S.file = many ? { name: 'qr-beam-' + list.length + '-files.zip', type: Core.BUNDLE_MIME } : files[0];
+    S.list = many ? list : null; S.data = data; S.digest = digest;
+    $('#s-list').hidden = !many;
+    $('#s-list').replaceChildren(...(many ? list.map((f) => fileRow(f.name, fmtBytes(f.data.length))) : []));
     $('#drop').hidden = true; $('#send-stage').hidden = false;
     if (buildEncoder()) setRunning(true);
   }
-  $('#file').onchange = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); };
+  $('#file').onchange = (e) => {
+    const files = Array.from(e.target.files);
+    e.target.value = '';                             // so the same choice can be made again after an error
+    if (files.length) loadFiles(files);
+  };
   $('#btn-send').onclick = () => setRunning(!S.running);
   $('#btn-newfile').onclick = () => {
-    S.token++; setRunning(false); S.stream = S.enc = S.file = S.data = null;
-    $('#file').value = ''; $('#send-stage').hidden = true; $('#drop').hidden = false;
+    S.token++; setRunning(false); S.stream = S.enc = S.file = S.data = S.list = null; sendError('');
+    $('#send-stage').hidden = true; $('#drop').hidden = false;
   };
   for (const ev of ['dragenter', 'dragover']) window.addEventListener(ev, (e) => { e.preventDefault(); $('#drop').classList.add('over'); });
   for (const ev of ['dragleave', 'drop']) window.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) $('#drop').classList.remove('over'); });
-  window.addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) loadFile(f); });
+  window.addEventListener('drop', (e) => { const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) loadFiles(f); });
 
   const bsIn = $('#bs'), fpsIn = $('#fps'), eccIn = $('#ecc');
   function syncSettingUI() {
@@ -13353,7 +13460,8 @@ const QRBeamCore = (() => {
     $('#t-eta').textContent = done ? 'done' : pps > 0.3 && R.win.length > 2 ? (d.received >= needed ? '< 5 s' : fmtTime((needed - d.received) / pps)) : '–';
     $('#t-eta-sub').textContent = done ? '' : s.meta ? ' ' : 'name pending';
     let msg;
-    if (R.result) msg = R.result.ok ? '<b>Done.</b> The file is complete and verified.' : '<b>Checksum mismatch.</b> The data was damaged in transit; press Reset and try again.';
+    if (R.result && R.result.files && R.result.files.some((f) => !f.ok)) msg = '<b>Transfer complete, but not every file passed its own check.</b> See the list below.';
+    else if (R.result) msg = R.result.ok ? '<b>Done.</b> ' + (R.result.files ? 'All ' + R.result.files.length + ' files are' : 'The file is') + ' complete and verified.' : '<b>Checksum mismatch.</b> The data was damaged in transit; press Reset and try again.';
     else if (done) msg = 'All blocks decoded. Waiting for the metadata frame (name and SHA-256)…';
     else msg = 'Receiving <b>' + (s.meta ? escapeHtml(s.meta.name || 'file') : 'file') + '</b> · ' + fmtBytes(d.size) + ' in ' + d.k + ' blocks'
       + (s.stats.foreign > 5 ? ' · <b>ignoring ' + s.stats.foreign + ' frames of another transfer</b> (Reset to switch)' : '');
@@ -13391,30 +13499,53 @@ const QRBeamCore = (() => {
   async function finish() {
     if (R.finishing) return;
     R.finishing = true; clearTimeout(R.finalTimer);
-    const res = await R.session.verify();
+    const res = await R.session.verify(), box = $('#result'), meta = R.session.meta;
+    // Without metadata the type is unknown, but unpackBundle only accepts what packBundle wrote.
+    res.files = res.ok && (!meta || meta.mime === Core.BUNDLE_MIME) ? await Core.unpackBundle(res.data) : null;
+    if (!R.finishing) return;                        // Reset was pressed in the meantime
     R.result = res;
     stopCamera('Transfer complete');
-    const box = $('#result'), meta = R.session.meta;
     box.hidden = false; box.classList.toggle('bad', !res.ok);
     $('#res-title').textContent = res.ok ? 'Received and verified' : 'Verification failed';
     $('#res-name').textContent = safeName(meta && meta.name, res.digest);
     $('#res-meta').textContent = fmtBytes(res.data.length) + ' · SHA-256 ' + Core.hex(res.digest).slice(0, 32) + '…'
       + (res.level === 'full' ? (res.ok ? ' ✓ matches sender' : ' ✗ does not match sender') : res.ok ? ' (only the 32-bit header check, metadata was never received)' : ' ✗');
-    $('#btn-dl').hidden = !res.ok;
+    $('#btn-dl').hidden = !res.ok; $('#btn-dl').textContent = 'Download';
+    $('#res-list').hidden = !res.files; $('#res-list').replaceChildren();
+    if (res.files) showFiles(res.files, box);
     renderStats();
     box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
-  function safeName(name, digest) {
-    const n = (name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim().slice(0, 200);
-    return n || 'qr-beam-' + Core.hex(digest).slice(0, 8) + '.bin';
+  function showFiles(files, box) {
+    const bad = files.filter((f) => !f.ok).length;
+    $('#res-name').textContent = files.length + ' files';
+    if (bad) { box.classList.add('bad'); $('#res-title').textContent = bad + ' of ' + files.length + ' files failed their check'; }
+    $('#res-list').replaceChildren(...files.map((f) => {
+      let btn = null;
+      if (f.ok) {
+        btn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Save' });
+        btn.setAttribute('aria-label', 'Save ' + f.name);
+        btn.onclick = () => saveAs(f.data, f.name, f.mime);
+      }
+      const li = fileRow(f.name, fmtBytes(f.data.length) + ' · SHA-256 ' + Core.hex(f.digest).slice(0, 16) + '… ' + (f.ok ? '✓' : '✗ does not match, not offered'), btn);
+      li.classList.toggle('bad', !f.ok);
+      return li;
+    }));
+    $('#btn-dl').hidden = bad > 0; $('#btn-dl').textContent = 'Download all as ZIP';
   }
-  $('#btn-dl').onclick = () => {
-    if (!R.result || !R.result.ok) return;
-    const meta = R.session.meta, mime = meta && /^[\w.+-]+\/[\w.+-]+$/.test(meta.mime) ? meta.mime : 'application/octet-stream';
-    const url = URL.createObjectURL(new Blob([R.result.data], { type: mime }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: safeName(meta && meta.name, R.result.digest) });
+  const safeName = (name, digest) => Core.cleanName(name) || 'qr-beam-' + Core.hex(digest).slice(0, 8) + '.bin';
+  function saveAs(data, name, mime) {
+    const url = URL.createObjectURL(new Blob([data], { type: /^[\w.+-]+\/[\w.+-]+$/.test(mime || '') ? mime : 'application/octet-stream' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  $('#btn-dl').onclick = async () => {
+    const res = R.result, meta = R.session.meta;
+    if (!res || !res.ok) return;
+    // Packed again from the checked files, so names inside the ZIP are the cleaned ones shown on the page.
+    if (res.files) saveAs(await Core.packBundle(res.files), 'qr-beam-' + res.files.length + '-files.zip', 'application/zip');
+    else saveAs(res.data, safeName(meta && meta.name, res.digest), meta && meta.mime);
   };
 
   async function startCamera() {
