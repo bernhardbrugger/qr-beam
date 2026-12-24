@@ -314,6 +314,18 @@ test('every block size from 100 to 1500 B produces a QR that jsQR reads back (no
   } finally { await h.close(); }
 });
 
+test('data smaller than one block gets a coarser QR code instead of padding', async () => {
+  const h = await launch();
+  try {
+    for (const [size, blockSize, k] of [[0, 100, 1], [40, 100, 1], [250, 250, 1], [600, 600, 1], [601, 600, 2]]) {
+      await sendFile(h.page, { name: `${size}.bin`, buffer: randomBytes(size, 1) });
+      await h.page.waitForFunction((n) => document.querySelector('#s-name').textContent === n, `${size}.bin`);
+      assert.deepEqual(await h.page.evaluate(() => { const { enc } = window.QRBeamApp.S; return [enc.blockSize, enc.k]; }), [blockSize, k], `${size} B`);
+    }
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
 // ---------------------------------------------------------------------------------------------
 // 3. Page hygiene
 // ---------------------------------------------------------------------------------------------

@@ -38,7 +38,8 @@ Fully offline: save `index.html`, then serve it from the machine itself, e.g.
 `python -m http.server 8000` and open `http://localhost:8000`. Nothing is ever fetched or uploaded.
 
 Settings (sender, under *Settings*): block size (default 600 B), frame rate (default 12 fps) and QR
-error correction (L or M, default L). The receiver needs no configuration, everything it needs is
+error correction (L or M, default L). Data smaller than one block uses a smaller block (at least 100 B),
+so a short text gives a coarse QR code. The receiver needs no configuration, everything it needs is
 inside the packets.
 
 ## How it works, in plain words

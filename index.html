@@ -13303,7 +13303,9 @@ const QRBeamCore = (() => {
       sendError((S.list ? 'These files are together' : isText() ? 'This text is' : 'This file is') + ' too large for a block size of ' + settings.blockSize + ' B (max ' + fmtBytes(max) + '). Raise the block size in Settings or send less at once.');
       return false;
     }
-    S.enc = new Core.Encoder(S.data, { blockSize: settings.blockSize, name: S.file.name, mime: S.file.type || 'application/octet-stream', digest: S.digest });
+    // Less data than one block would only be padded with zeros, which makes the QR code denser for nothing.
+    const blockSize = Math.min(settings.blockSize, Math.max(100, S.data.length));
+    S.enc = new Core.Encoder(S.data, { blockSize, name: S.file.name, mime: S.file.type || 'application/octet-stream', digest: S.digest });
     S.stream = S.enc.stream(randomSeed());
     S.frames = 0;
     updateSendInfo();
