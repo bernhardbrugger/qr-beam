@@ -199,6 +199,8 @@ test('e2e: text is typed, received, shown, copied and saved', { timeout: 120000 
     assert.match(await page.textContent('#r-status'), /The text is complete/);
     assert.equal(await page.inputValue('#res-text'), text);
     await fits('receiver');
+    const map = await page.locator('#map').boundingBox();
+    assert.ok(map.width <= 60, 'the map of a single block must not fill the screen: ' + map.width);
     await page.click('#btn-copy');
     await page.waitForFunction(() => document.querySelector('#btn-copy').textContent === 'Copied');
     assert.deepEqual(await page.evaluate(() => window.__copied), [text]);

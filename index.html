@@ -13532,8 +13532,9 @@ const QRBeamCore = (() => {
     const cols = Math.min(d.k, Math.ceil(Math.sqrt(d.k * 2.4))), rows = Math.ceil(d.k / cols);
     const cell = Math.max(1, Math.min(10, Math.floor(640 / cols))), gap = cell >= 5 ? 1 : 0;
     if (mapCanvas.width !== cols * cell || mapCanvas.height !== rows * cell) {
-      mapCanvas.width = cols * cell; mapCanvas.height = rows * cell; mapCanvas.style.maxWidth = cols * cell * 5 + 'px';
+      mapCanvas.width = cols * cell; mapCanvas.height = rows * cell;
     }
+    mapCanvas.style.maxWidth = cols * cell * 5 + 'px';        // always: one block has the size the canvas starts with
     mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
     for (let i = 0; i < d.k; i++) {
       mapCtx.fillStyle = d.blocks[i] ? '#c8ff3d' : '#1b221f';
