@@ -75,6 +75,15 @@ body::before {  /* film grain */
 .drop .sub { color: var(--dim); font-size: 14px; max-width: 34ch; }
 .drop svg { width: 54px; height: 54px; margin-bottom: 6px; color: var(--accent); }
 
+.textbox { margin-top: 18px; }
+.textbox label { display: block; margin-bottom: 8px; font: 600 14px/1.3 var(--mono); }
+.text { display: block; width: 100%; min-height: 96px; max-height: 50vh; padding: 12px 14px; resize: vertical; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); font: 16px/1.45 var(--mono); }
+.text::placeholder { color: var(--dim); opacity: 1; }
+.text:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.textbox .btn { margin-top: 10px; width: 100%; }
+.result .text { height: 190px; margin-bottom: 12px; background: var(--ink); font-size: 14px; }
+.result .btn + .btn { margin-top: 10px; }
+
 .filecard { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 14px; margin-bottom: 12px; }
 .fname { font: 600 16px/1.3 var(--mono); word-break: break-all; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -194,6 +203,11 @@ footer a { color: var(--dim); }
         <span class="big">Drop files <em>here</em></span>
         <span class="sub">or tap to choose one or more. They are read in your browser and never uploaded.</span>
       </label>
+      <form class="textbox" id="text-form">
+        <label for="text">Or send text</label>
+        <textarea class="text" id="text" placeholder="Type or paste a note, a link, a config" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        <button type="submit" class="btn" id="btn-text" disabled>Send text</button>
+      </form>
 
       <p class="error" id="s-error" role="alert" hidden></p>
 
@@ -255,6 +269,8 @@ footer a { color: var(--dim); }
         <div class="rname" id="res-name"></div>
         <div class="rmeta" id="res-meta"></div>
         <ul class="flist" id="res-list" aria-label="Received files" tabindex="0" hidden></ul>
+        <textarea class="text" id="res-text" aria-label="Received text" readonly spellcheck="false" hidden></textarea>
+        <button type="button" class="btn primary" id="btn-copy" aria-live="polite" hidden>Copy text</button>
         <button type="button" class="btn primary" id="btn-dl">Download</button>
       </div>
     </section>
@@ -12842,6 +12858,13 @@ const QRBeamCore = (() => {
     };
   }
 
+  // ---- text instead of a file ---------------------------------------------------
+  // Plain UTF-8 bytes under a type of its own; a receiver that does not know the type saves a .txt file.
+  const TEXT_MIME = 'application/x-qrbeam-text', TEXT_NAME = 'qr-beam-text.txt';
+  function decodeText(bytes) {    // -> string, or null when the bytes are not valid UTF-8
+    try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch (e) { return null; }
+  }
+
   // ---- several files in one transfer --------------------------------------------
   // They travel as one uncompressed ZIP, so the packet format stays the same and any unzip tool can open
   // the result. Every entry has an extra field (0x5142) = sha256[32] | utf-8 MIME type, in
@@ -13151,7 +13174,7 @@ const QRBeamCore = (() => {
     MAGIC, VERSION, HEADER_LEN, CRC_LEN, PACKET_OVERHEAD, MAX_BLOCKS, META_EVERY,
     T_DATA, T_META, crc32, sha256, sha256Js, hex, bytesEqual, blocksFor, expectedPackets,
     packPacket, parsePacket, encodeMeta, decodeMeta, makeRng, solitonThresholds, neighborsOf,
-    Encoder, Decoder, Session, BUNDLE_MIME, cleanName, packBundle, unpackBundle,
+    Encoder, Decoder, Session, TEXT_MIME, TEXT_NAME, decodeText, BUNDLE_MIME, cleanName, packBundle, unpackBundle,
   };
 })();
 </script>
@@ -13263,9 +13286,10 @@ const QRBeamCore = (() => {
       else if (S.wake) { await S.wake.release(); S.wake = null; }
     } catch (e) { /* wake lock is optional */ }
   }
+  const isText = () => S.file.type === Core.TEXT_MIME;
   function updateSendInfo() {
     const e = S.enc;
-    $('#s-name').textContent = S.list ? S.list.length + ' files' : S.file.name;
+    $('#s-name').textContent = S.list ? S.list.length + ' files' : isText() ? 'Text' : S.file.name;
     $('#s-size').innerHTML = '<b>' + fmtBytes(S.data.length) + '</b>';
     $('#s-blocks').innerHTML = '<b>' + e.k + '</b> blocks × ' + e.blockSize + ' B';
     const frames = Core.expectedPackets(e.k) * Core.META_EVERY / (Core.META_EVERY - 1);
@@ -13276,7 +13300,7 @@ const QRBeamCore = (() => {
     const max = Core.MAX_BLOCKS * settings.blockSize;
     if (S.data.length > max) {
       S.enc = null; S.stream = null; setRunning(false);
-      sendError((S.list ? 'These files are together' : 'This file is') + ' too large for a block size of ' + settings.blockSize + ' B (max ' + fmtBytes(max) + '). Raise the block size in Settings or send less at once.');
+      sendError((S.list ? 'These files are together' : isText() ? 'This text is' : 'This file is') + ' too large for a block size of ' + settings.blockSize + ' B (max ' + fmtBytes(max) + '). Raise the block size in Settings or send less at once.');
       return false;
     }
     S.enc = new Core.Encoder(S.data, { blockSize: settings.blockSize, name: S.file.name, mime: S.file.type || 'application/octet-stream', digest: S.digest });
@@ -13307,15 +13331,40 @@ const QRBeamCore = (() => {
     }
     const many = list.length > 1;                  // a single file travels as it is, several as one bundle
     const data = many ? await Core.packBundle(list) : list[0].data;
+    await beam(token, many ? { name: 'qr-beam-' + list.length + '-files.zip', type: Core.BUNDLE_MIME } : files[0], data, many ? list : null);
+  }
+  // Starts the stream for `data`, unless something else was chosen while it was being prepared.
+  async function beam(token, file, data, list) {
     const digest = await Core.sha256(data);
     if (token !== S.token) return;
-    S.file = many ? { name: 'qr-beam-' + list.length + '-files.zip', type: Core.BUNDLE_MIME } : files[0];
-    S.list = many ? list : null; S.data = data; S.digest = digest;
-    $('#s-list').hidden = !many;
-    $('#s-list').replaceChildren(...(many ? list.map((f) => fileRow(f.name, fmtBytes(f.data.length))) : []));
-    $('#drop').hidden = true; $('#send-stage').hidden = false;
+    S.file = file; S.list = list; S.data = data; S.digest = digest;
+    $('#s-list').hidden = !list;
+    $('#s-list').replaceChildren(...(list || []).map((f) => fileRow(f.name, fmtBytes(f.data.length))));
+    $('#btn-newfile').textContent = isText() ? 'Edit text' : 'Other files';
+    $('#drop').hidden = $('#text-form').hidden = true; $('#send-stage').hidden = false;
     if (buildEncoder()) setRunning(true);
   }
+  const textIn = $('#text');
+  const syncText = () => { $('#btn-text').disabled = !textIn.value.trim(); };
+  // Text pasted or dropped anywhere on the start page lands in the box, to be looked at before it is sent.
+  function insertText(text) {
+    if (!text || $('#panel-send').hidden || $('#text-form').hidden) return false;
+    textIn.focus();
+    textIn.setRangeText(text, textIn.selectionStart, textIn.selectionEnd, 'end');
+    syncText();
+    return true;
+  }
+  textIn.oninput = syncText;
+  textIn.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#text-form').requestSubmit($('#btn-text')); } };
+  $('#text-form').onsubmit = (e) => {
+    e.preventDefault();
+    if (!textIn.value.trim()) return;
+    sendError('');
+    beam(++S.token, { name: Core.TEXT_NAME, type: Core.TEXT_MIME }, new TextEncoder().encode(textIn.value), null);
+  };
+  window.addEventListener('paste', (e) => {
+    if (e.target !== textIn && insertText(e.clipboardData && e.clipboardData.getData('text/plain'))) e.preventDefault();
+  });
   $('#file').onchange = (e) => {
     const files = Array.from(e.target.files);
     e.target.value = '';                             // so the same choice can be made again after an error
@@ -13323,12 +13372,14 @@ const QRBeamCore = (() => {
   };
   $('#btn-send').onclick = () => setRunning(!S.running);
   $('#btn-newfile').onclick = () => {
+    const wasText = isText();
     S.token++; setRunning(false); S.stream = S.enc = S.file = S.data = S.list = null; sendError('');
-    $('#send-stage').hidden = true; $('#drop').hidden = false;
+    $('#send-stage').hidden = true; $('#drop').hidden = $('#text-form').hidden = false;
+    if (wasText) textIn.focus();
   };
   for (const ev of ['dragenter', 'dragover']) window.addEventListener(ev, (e) => { e.preventDefault(); $('#drop').classList.add('over'); });
   for (const ev of ['dragleave', 'drop']) window.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) $('#drop').classList.remove('over'); });
-  window.addEventListener('drop', (e) => { const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) loadFiles(f); });
+  window.addEventListener('drop', (e) => { const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) loadFiles(f); else if (e.dataTransfer) insertText(e.dataTransfer.getData('text/plain')); });
 
   const bsIn = $('#bs'), fpsIn = $('#fps'), eccIn = $('#ecc');
   function syncSettingUI() {
@@ -13461,9 +13512,9 @@ const QRBeamCore = (() => {
     $('#t-eta-sub').textContent = done ? '' : s.meta ? ' ' : 'name pending';
     let msg;
     if (R.result && R.result.files && R.result.files.some((f) => !f.ok)) msg = '<b>Transfer complete, but not every file passed its own check.</b> See the list below.';
-    else if (R.result) msg = R.result.ok ? '<b>Done.</b> ' + (R.result.files ? 'All ' + R.result.files.length + ' files are' : 'The file is') + ' complete and verified.' : '<b>Checksum mismatch.</b> The data was damaged in transit; press Reset and try again.';
+    else if (R.result) msg = R.result.ok ? '<b>Done.</b> ' + (R.result.files ? 'All ' + R.result.files.length + ' files are' : R.result.text !== null ? 'The text is' : 'The file is') + ' complete and verified.' : '<b>Checksum mismatch.</b> The data was damaged in transit; press Reset and try again.';
     else if (done) msg = 'All blocks decoded. Waiting for the metadata frame (name and SHA-256)…';
-    else msg = 'Receiving <b>' + (s.meta ? escapeHtml(s.meta.name || 'file') : 'file') + '</b> · ' + fmtBytes(d.size) + ' in ' + d.k + ' blocks'
+    else msg = 'Receiving <b>' + (!s.meta ? 'file' : s.meta.mime === Core.TEXT_MIME ? 'text' : escapeHtml(s.meta.name || 'file')) + '</b> · ' + fmtBytes(d.size) + ' in ' + d.k + ' blocks'
       + (s.stats.foreign > 5 ? ' · <b>ignoring ' + s.stats.foreign + ' frames of another transfer</b> (Reset to switch)' : '');
     $('#r-status').innerHTML = msg;
     drawMap();
@@ -13502,6 +13553,7 @@ const QRBeamCore = (() => {
     const res = await R.session.verify(), box = $('#result'), meta = R.session.meta;
     // Without metadata the type is unknown, but unpackBundle only accepts what packBundle wrote.
     res.files = res.ok && (!meta || meta.mime === Core.BUNDLE_MIME) ? await Core.unpackBundle(res.data) : null;
+    res.text = res.ok && meta && meta.mime === Core.TEXT_MIME ? Core.decodeText(res.data) : null;
     if (!R.finishing) return;                        // Reset was pressed in the meantime
     R.result = res;
     stopCamera('Transfer complete');
@@ -13513,9 +13565,28 @@ const QRBeamCore = (() => {
     $('#btn-dl').hidden = !res.ok; $('#btn-dl').textContent = 'Download';
     $('#res-list').hidden = !res.files; $('#res-list').replaceChildren();
     if (res.files) showFiles(res.files, box);
+    showText(res.text);
     renderStats();
     box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
+  // The text is untrusted: it is only ever the value of a read-only box, never markup or a link.
+  function showText(text) {
+    const is = text !== null;
+    $('#res-text').hidden = $('#btn-copy').hidden = !is;
+    $('#res-text').value = is ? text : '';
+    $('#btn-copy').textContent = 'Copy text';
+    $('#btn-dl').classList.toggle('primary', !is);
+    if (is) { $('#res-name').textContent = 'Text'; $('#btn-dl').textContent = 'Save as file'; }
+  }
+  $('#btn-copy').onclick = async () => {
+    const res = R.result;
+    let copied = true;
+    try { await navigator.clipboard.writeText(res.text); }       // not the box: that one turns CR LF into LF
+    catch (e) { copied = false; }
+    if (R.result !== res) return;
+    if (!copied) { $('#res-text').focus(); $('#res-text').select(); }
+    $('#btn-copy').textContent = copied ? 'Copied' : 'Not allowed: copy the selection';
+  };
   function showFiles(files, box) {
     const bad = files.filter((f) => !f.ok).length;
     $('#res-name').textContent = files.length + ' files';
@@ -13545,7 +13616,7 @@ const QRBeamCore = (() => {
     if (!res || !res.ok) return;
     // Packed again from the checked files, so names inside the ZIP are the cleaned ones shown on the page.
     if (res.files) saveAs(await Core.packBundle(res.files), 'qr-beam-' + res.files.length + '-files.zip', 'application/zip');
-    else saveAs(res.data, safeName(meta && meta.name, res.digest), meta && meta.mime);
+    else saveAs(res.data, safeName(meta && meta.name, res.digest), res.text !== null ? 'text/plain' : meta && meta.mime);
   };
 
   async function startCamera() {
@@ -13577,7 +13648,7 @@ const QRBeamCore = (() => {
   $('#btn-cam').onclick = () => (R.scanning ? stopCamera() : startCamera());
   $('#btn-reset').onclick = () => {
     R.session.reset(); R.win = []; R.t0 = 0; R.finishing = false; R.result = null; clearTimeout(R.finalTimer); R.finalTimer = 0; mapKey = '';
-    $('#result').hidden = true; mapCanvas.hidden = true; $('#btn-reset').disabled = true;
+    $('#result').hidden = true; showText(null); mapCanvas.hidden = true; $('#btn-reset').disabled = true;
     for (const id of ['#bar-solved', '#bar-packets']) $(id).style.width = '0';
     $('#r-blocks').innerHTML = '<b>0</b> / 0 blocks decoded'; $('#r-pct').textContent = '0 %';
     $('#t-rate').textContent = '0.0'; $('#t-frames').textContent = '0'; $('#t-packets').textContent = '0'; $('#t-eta').textContent = '–';

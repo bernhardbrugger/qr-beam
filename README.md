@@ -27,10 +27,12 @@ app: HTML, CSS, JavaScript and both libraries are inline, there are no CDNs and 
 1. Open the page on **both** devices. The receiving device needs a camera, and browsers only
    allow camera access on **HTTPS or `http://localhost`** (the live demo is HTTPS).
 2. **Send:** drop one or more files on the page (or tap to choose them). The QR stream starts immediately.
+   For a note, a link or a config, type or paste it under *Or send text* and press *Send text*.
 3. **Receive:** open the *Receive* tab, tap *Start camera*, hold the phone steady and aim it at the
    sender's screen. Frames can be missed freely; the progress bar and block map fill up.
 4. When the SHA-256 matches, tap *Download*. The file keeps its original name. Several files are listed
    with the result of their own SHA-256 check; save them one by one or all together as a ZIP.
+   Text is shown on the page with a *Copy text* button.
 
 Fully offline: save `index.html`, then serve it from the machine itself, e.g.
 `python -m http.server 8000` and open `http://localhost:8000`. Nothing is ever fetched or uploaded.
@@ -154,6 +156,9 @@ rather than by the sender's frame rate.
 * **Several files arrive together, not one after the other.** They are one fountain-coded transfer, so
   nothing can be saved until all of it is there, and the size limit above applies to the sum. Folders
   cannot be sent, only the files inside them.
+* **Text is plain text.** Links in it are not clickable, on purpose: read what arrived before you use it.
+  Line breaks from the text box are sent as LF. A receiver running a version without this feature
+  saves the text as `qr-beam-text.txt`.
 * One transfer at a time: the receiver locks onto the first file it sees; use *Reset* to switch.
   One sender can feed any number of receivers at once.
 * The wire format is version 1 and may still change; sender and receiver must run the same version.
@@ -175,7 +180,7 @@ npm run vendor        # refresh the inlined libraries from node_modules
 | Path | What |
 |---|---|
 | `index.html` | the whole app (`#qrbeam-core` = protocol + fountain code, `#qrbeam-app` = UI) |
-| `test/core.test.js` | Node tests: fountain code with 30 % loss for many sizes (0 B, 1 B, ...), packet format, SHA-256, bundles of several files, QR byte-mode round trip |
+| `test/core.test.js` | Node tests: fountain code with 30 % loss for many sizes (0 B, 1 B, ...), packet format, SHA-256, bundles of several files, text decoding, QR byte-mode round trip |
 | `test/e2e.test.js` | Playwright: sender canvas → jsQR → session, and a fake camera filming the sender through the real UI |
 | `scripts/` | screenshots, benchmark, library vendoring |
 

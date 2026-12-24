@@ -168,6 +168,126 @@ test('e2e: an unreadable item (a dropped folder) is named and nothing is sent ha
   } finally { await h.close(); }
 });
 
+// Collects what the page puts on the clipboard, without touching the real one of this computer.
+const fakeClipboard = (page, works = true) => page.evaluate((ok) => {
+  window.__copied = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async (t) => { if (!ok) throw new DOMException('', 'NotAllowedError'); window.__copied.push(t); },
+  } });
+}, works);
+
+test('e2e: text is typed, received, shown, copied and saved', { timeout: 120000 }, async () => {
+  const h = await launch({ viewport: { width: 390, height: 844 } });
+  try {
+    const { page } = h, text = 'Grüße 数据 👋\n\thttps://example.org/?a=1&b=2\n<img src=x onerror="document.title=1">\n' + 'x'.repeat(300);
+    const fits = async (where) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), where + ' overflows');
+    await fakeClipboard(page);
+    assert.equal(await page.isDisabled('#btn-text'), true, 'nothing to send yet');
+    await page.fill('#text', '  \n');
+    assert.equal(await page.isDisabled('#btn-text'), true, 'blank text is nothing to send');
+    await page.fill('#text', text);
+    await page.click('#btn-text');
+    await page.waitForSelector('#s-state[data-state="running"]');
+    assert.equal(await page.textContent('#s-name'), 'Text');
+    assert.equal(await page.isHidden('#text-form'), true);
+    await fits('sender');
+    await page.evaluate(() => window.__pump({ drop: 0.15 }));
+    await page.click('#tab-recv');
+    await page.click('#btn-cam');
+    await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+    assert.match(await page.textContent('#res-title'), /verified/i);
+    assert.match(await page.textContent('#r-status'), /The text is complete/);
+    assert.equal(await page.inputValue('#res-text'), text);
+    await fits('receiver');
+    await page.click('#btn-copy');
+    await page.waitForFunction(() => document.querySelector('#btn-copy').textContent === 'Copied');
+    assert.deepEqual(await page.evaluate(() => window.__copied), [text]);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-dl')]);
+    assert.equal(dl.suggestedFilename(), 'qr-beam-text.txt');
+    assert.equal(await readFile(await dl.path(), 'utf8'), text);
+
+    // back to the box: the text is still there to be edited; a file afterwards shows no text
+    await page.click('#tab-send');
+    await page.click('#btn-newfile');
+    assert.equal(await page.inputValue('#text'), text);
+    await sendFile(page, { name: 'one.bin', buffer: randomBytes(900, 5) });
+    assert.equal(await page.textContent('#btn-newfile'), 'Other files');
+    await page.click('#tab-recv');
+    await page.click('#btn-reset');
+    assert.equal(await page.inputValue('#res-text'), '', 'Reset clears the text');
+    await page.click('#btn-cam');
+    await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+    assert.equal(await page.textContent('#res-name'), 'one.bin');
+    assert.equal(await page.isHidden('#res-text'), true);
+    assert.equal(await page.isHidden('#btn-copy'), true);
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: text pasted or dropped on the page waits in the box; Ctrl+Enter sends it', async () => {
+  const h = await launch();
+  try {
+    const { page } = h;
+    const paste = (text) => page.evaluate((t) => {
+      const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', t);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, text);
+    await paste('one ');
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer(); dataTransfer.setData('text/plain', 'two');
+      document.body.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await page.inputValue('#text'), 'one two');
+    assert.equal(await page.isHidden('#send-stage'), true, 'pasting alone must not show a QR code');
+    await page.click('#tab-recv');
+    await paste('elsewhere');
+    await page.click('#tab-send');
+    assert.equal(await page.inputValue('#text'), 'one two', 'a paste on the Receive tab is not for the box');
+    await page.press('#text', 'Control+Enter');
+    await page.waitForSelector('#s-state[data-state="running"]');
+    assert.equal(await page.evaluate(() => new TextDecoder().decode(window.QRBeamApp.S.data)), 'one two');
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: received text is copied exactly, refused clipboards are said, broken text stays a file', { timeout: 120000 }, async () => {
+  const h = await launch();
+  try {
+    const { page } = h;
+    // Any sender can write these packets, so the sending page is given them directly.
+    const receive = async (bytes) => {
+      await page.evaluate(async (list) => {
+        const { Core, S } = window.QRBeamApp;
+        const enc = await Core.Encoder.create(Uint8Array.from(list), { blockSize: 200, name: Core.TEXT_NAME, mime: Core.TEXT_MIME });
+        S.stream = enc.stream(1);
+      }, Array.from(bytes));
+      await page.click('#tab-recv');
+      if (await page.isEnabled('#btn-reset')) await page.click('#btn-reset');
+      await page.click('#btn-cam');
+      await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+    };
+    await sendFile(page, { name: 'start.bin', buffer: randomBytes(10, 1), fps: 20 });
+    const windows = '\uFEFFline 1\r\nline 2\r\n';
+    await page.evaluate(() => window.__pump({ drop: 0 }));
+    await receive(new TextEncoder().encode(windows));
+    await fakeClipboard(page);
+    await page.click('#btn-copy');
+    await page.waitForFunction(() => window.__copied.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.__copied), [windows], 'line ends and BOM survive');
+    await fakeClipboard(page, false);
+    await page.click('#btn-copy');
+    await page.waitForFunction(() => /selection/.test(document.querySelector('#btn-copy').textContent));
+    assert.equal(await page.evaluate(() => { const t = document.querySelector('#res-text'); return document.activeElement === t && t.selectionEnd - t.selectionStart === t.value.length; }), true);
+
+    await receive(Uint8Array.of(0x41, 0xFF, 0x42));           // says it is text, is not UTF-8
+    assert.equal(await page.isHidden('#res-text'), true);
+    assert.equal(await page.isHidden('#btn-copy'), true);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-dl')]);
+    assert.deepEqual([...await readFile(await dl.path())], [0x41, 0xFF, 0x42]);
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
 test('every block size from 100 to 1500 B produces a QR that jsQR reads back (no decoder blind spots)', { timeout: 240000 }, async () => {
   const h = await launch();
   try {

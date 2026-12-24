@@ -155,6 +155,11 @@ test('verify() reports a short (32-bit) check when metadata never arrived, and c
   assert.equal((await s.verify()).ok, false);
 });
 
+test('text: decodes exactly what was encoded and refuses bytes that are not UTF-8', () => {
+  for (const t of ['', 'a', '\uFEFFBOM and\r\nCR LF\0', 'Grüße 数据 👋']) assert.equal(core.decodeText(new TextEncoder().encode(t)), t);
+  for (const bad of [[0xFF], [0xC3], [0x41, 0xED, 0xA0, 0x80]]) assert.equal(core.decodeText(Uint8Array.from(bad)), null);
+});
+
 const bundleInput = () => [
   { name: 'notes.txt', mime: 'text/plain', mtime: new Date(2026, 11, 22, 18, 30, 10).getTime(), data: randomBytes(1500, 1) },
   { name: 'Übung – 数据.bin', mime: '', mtime: 0, data: randomBytes(700, 2) },
