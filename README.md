@@ -28,6 +28,7 @@ app: HTML, CSS, JavaScript and both libraries are inline, there are no CDNs and 
    allow camera access on **HTTPS or `http://localhost`** (the live demo is HTTPS).
 2. **Send:** drop one or more files on the page (or tap to choose them). The QR stream starts immediately.
    For a note, a link or a config, type or paste it under *Or send text* and press *Send text*.
+   A pasted screenshot or copied file is listed first (pictures with a preview) and starts when you press *Send*.
 3. **Receive:** open the *Receive* tab, tap *Start camera*, hold the phone steady and aim it at the
    sender's screen. Frames can be missed freely; the progress bar and block map fill up.
 4. When the SHA-256 matches, tap *Download*. The file keeps its original name. Several files are listed
@@ -157,6 +158,10 @@ rather than by the sender's frame rate.
 * **Several files arrive together, not one after the other.** They are one fountain-coded transfer, so
   nothing can be saved until all of it is there, and the size limit above applies to the sum. Folders
   cannot be sent, only the files inside them.
+* **Pasting files is up to the browser.** Whether a file copied in a file manager reaches the page depends on
+  the browser and system; a screenshot usually does. This is tested in Chromium with simulated pastes only.
+  When a program puts text and one picture on the clipboard, as spreadsheets do for copied cells, the text is
+  taken. Screenshots mostly arrive as `image.png`, whatever they show.
 * **Text is plain text.** Links in it are not clickable, on purpose: read what arrived before you use it.
   Line breaks from the text box are sent as LF. A receiver running a version without this feature
   saves the text as `qr-beam-text.txt`.

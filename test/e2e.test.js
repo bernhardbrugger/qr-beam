@@ -252,6 +252,140 @@ test('e2e: text pasted or dropped on the page waits in the box; Ctrl+Enter sends
   } finally { await h.close(); }
 });
 
+// A paste as the browser delivers it: files (a screenshot arrives as image.png) and, from some programs, text as well.
+const pasteFiles = (page, files, { text = '', target = 'body' } = {}) => page.evaluate(async ([list, t, sel]) => {
+  const clipboardData = new DataTransfer();
+  if (t) clipboardData.setData('text/plain', t);
+  for (const f of list) clipboardData.items.add(new File([f.bytes ? Uint8Array.from(f.bytes) : f.body ?? 'x'], f.name, { type: f.type ?? '' }));
+  return document.querySelector(sel).dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+}, [files, text, target]);
+const makePng = async (page) => Array.from(Buffer.from(await page.evaluate(() => {
+  const c = document.createElement('canvas'); c.width = 120; c.height = 40;
+  const x = c.getContext('2d'); x.fillStyle = '#c33'; x.fillRect(10, 10, 60, 20);
+  return c.toDataURL('image/png').split(',')[1];
+}), 'base64'));
+
+test('e2e: a pasted screenshot is shown first, sent on request and arrives unchanged', { timeout: 120000 }, async () => {
+  const h = await launch({ viewport: { width: 390, height: 844 } });
+  try {
+    const { page } = h, bytes = await makePng(page);
+    await pasteFiles(page, [{ name: 'image.png', type: 'image/png', bytes }]);
+    assert.equal(await page.isVisible('#pending'), true);
+    assert.equal(await page.isHidden('#send-stage'), true, 'pasting alone must not show a QR code');
+    assert.equal(await page.isHidden('#drop'), true);
+    assert.match(await page.textContent('#p-title'), /^1 file ready, \d+ B$/);
+    await page.waitForFunction(() => document.querySelector('#p-list img')?.naturalWidth === 120);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-pending', 'Enter sends');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'overflows');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#s-state[data-state="running"]');
+    assert.equal(await page.isHidden('#pending'), true);
+    await page.evaluate(() => window.__pump({ drop: 0.15 }));
+    await page.click('#tab-recv');
+    await page.click('#btn-cam');
+    await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-dl')]);
+    assert.equal(dl.suggestedFilename(), 'image.png');
+    assert.equal(sha256(await readFile(await dl.path())), sha256(Uint8Array.from(bytes)));
+    await page.click('#tab-send');
+    await page.click('#btn-newfile');
+    assert.equal(await page.isVisible('#drop'), true);
+    assert.equal(await page.isHidden('#pending'), true, 'what was sent does not come back');
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: pasted files collect, can be removed or discarded, and leave as one bundle', async () => {
+  const h = await launch();
+  try {
+    const { page } = h, bytes = await makePng(page);
+    const names = () => page.$$eval('#p-list .n', (els) => els.map((e) => e.firstChild.textContent));
+    await pasteFiles(page, [{ name: 'image.png', type: 'image/png', bytes }]);
+    await pasteFiles(page, [{ name: 'image.png', type: 'image/png', bytes }, { name: '<b>notes.txt', type: 'text/plain', body: 'hi' }]);
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer(); dataTransfer.items.add(new File(['no picture'], 'broken.png', { type: 'image/png' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    assert.deepEqual(await names(), ['image.png', 'image.png', '<b>notes.txt', 'broken.png'], 'a drop joins what is waiting');
+    assert.equal(await page.isHidden('#send-stage'), true);
+    await page.waitForFunction(() => document.querySelectorAll('#p-list img').length === 2, null, { timeout: 5000 });
+    await page.click('#p-list li:nth-child(4) button');
+    assert.deepEqual(await names(), ['image.png', 'image.png', '<b>notes.txt']);
+
+    await pasteFiles(page, [], { text: 'a note' });
+    assert.match(await page.textContent('#s-error'), /Text cannot travel/);
+
+    await page.click('#btn-pending');
+    await page.waitForSelector('#s-state[data-state="running"]');
+    assert.equal(await page.textContent('#s-name'), '3 files');
+    assert.equal(await page.isHidden('#s-error'), true);
+    await pasteFiles(page, [{ name: 'late.txt' }]);
+    assert.equal(await page.isHidden('#pending'), true, 'a paste must not disturb a running transfer');
+    await page.click('#btn-newfile');
+
+    await pasteFiles(page, [{ name: 'a.txt' }]);
+    await page.click('#btn-discard');
+    assert.equal(await page.isHidden('#pending'), true);
+    assert.equal(await page.isVisible('#drop'), true);
+    await pasteFiles(page, [{ name: 'b.txt' }]);
+    assert.deepEqual(await names(), ['b.txt'], 'discarded files stay gone');
+    await page.click('#p-list button');
+    assert.equal(await page.isVisible('#drop'), true, 'removing the last one leads back to the start');
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: a paste with files and text is read the way it was meant', async () => {
+  const h = await launch();
+  try {
+    const { page } = h, png = { name: 'image.png', type: 'image/png' };
+    const state = () => page.evaluate(() => [document.querySelector('#text').value, document.querySelectorAll('#p-list li').length]);
+    await pasteFiles(page, [png], { text: 'A1\tB1' });                          // cells copied in a spreadsheet
+    assert.deepEqual(await state(), ['A1\tB1', 0]);
+    assert.equal(await pasteFiles(page, [png], { text: 'x', target: '#text' }), true, 'the box pastes text itself');
+    assert.deepEqual(await state(), ['A1\tB1', 0]);
+    await page.click('#tab-recv');
+    await pasteFiles(page, [png]);
+    assert.deepEqual(await state(), ['A1\tB1', 0], 'a paste on the Receive tab is not for sending');
+    await page.click('#tab-send');
+    assert.equal(await pasteFiles(page, [{ ...png, name: 'photo.png' }], { text: 'photo.png', target: '#text' }), false);   // file manager
+    assert.deepEqual(await state(), ['A1\tB1', 1]);
+    await pasteFiles(page, [{ name: 'c.csv', type: 'text/csv' }, png], { text: 'c.csv\nimage.png' });
+    assert.deepEqual(await state(), ['A1\tB1', 3]);
+    await page.click('#btn-discard');
+    assert.deepEqual(await state(), ['A1\tB1', 0], 'the typed text is still there');
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
+test('e2e: adding or discarding while the files are being read stops the send', async () => {
+  const h = await launch();
+  try {
+    const { page } = h;
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () { return new Promise((go) => { window.__go = () => go(read.call(this)); }); };
+    });
+    const release = async () => { await page.evaluate(() => window.__go()); await page.waitForTimeout(150); };
+    await pasteFiles(page, [{ name: 'a.txt' }]);
+    await page.click('#btn-pending');
+    await pasteFiles(page, [{ name: 'b.txt' }]);
+    await release();
+    assert.equal(await page.isHidden('#send-stage'), true, 'b.txt would have been lost');
+    assert.equal(await page.locator('#p-list li').count(), 2);
+    await page.click('#btn-pending');
+    await page.click('#p-list button');
+    await release(); await release();                                       // both files, read one after the other
+    assert.equal(await page.isHidden('#send-stage'), true, 'a removed file must not be sent');
+    assert.equal(await page.locator('#p-list li').count(), 1);
+    await page.click('#btn-pending');
+    await page.click('#btn-discard');
+    await release();
+    assert.equal(await page.isHidden('#send-stage'), true, 'discarded, yet sent');
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
+
 test('e2e: received text is copied exactly, refused clipboards are said, broken text stays a file', { timeout: 120000 }, async () => {
   const h = await launch();
   try {

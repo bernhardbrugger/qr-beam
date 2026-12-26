@@ -169,6 +169,10 @@ body::before {  /* film grain */
 .flist .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .flist small { display: block; color: var(--dim); font-size: 11.5px; }
 .flist .bad small { color: var(--err); }
+.flist .thumb { flex: none; width: 72px; height: 54px; object-fit: contain; border-radius: 6px; background: var(--ink); }
+#pending h2 { margin: 0 0 12px; font: 600 16px/1.3 var(--mono); }
+#pending .flist { max-height: 50vh; }
+#pending .flist .btn { min-height: 44px; padding: 10px 12px; font-size: 12px; }
 .result .flist .btn { width: auto; min-height: 44px; padding: 10px 12px; font-size: 12px; }
 footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font: 12px/1.7 var(--mono); }
 footer a { color: var(--dim); }
@@ -201,8 +205,17 @@ footer a { color: var(--dim); }
         <input id="file" type="file" multiple>
         <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 33V8M14 18l10-10 10 10M8 30v8a2 2 0 0 0 2 2h28a2 2 0 0 0 2-2v-8"/></svg>
         <span class="big">Drop files <em>here</em></span>
-        <span class="sub">or tap to choose one or more. They are read in your browser and never uploaded.</span>
+        <span class="sub">or tap to choose one or more, or paste a screenshot. They are read in your browser and never uploaded.</span>
       </label>
+      <div id="pending" hidden>
+        <h2 id="p-title"></h2>
+        <ul class="flist" id="p-list" aria-label="Pasted files, not sent yet" tabindex="0"></ul>
+        <p class="hint">Not sending yet. Paste or drop more files to add them.</p>
+        <div class="row">
+          <button type="button" class="btn primary" id="btn-pending">Send</button>
+          <button type="button" class="btn" id="btn-discard">Discard</button>
+        </div>
+      </div>
       <form class="textbox" id="text-form">
         <label for="text">Or send text</label>
         <textarea class="text" id="text" placeholder="Type or paste a note, a link, a config" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -13343,9 +13356,53 @@ const QRBeamCore = (() => {
     $('#s-list').hidden = !list;
     $('#s-list').replaceChildren(...(list || []).map((f) => fileRow(f.name, fmtBytes(f.data.length))));
     $('#btn-newfile').textContent = isText() ? 'Edit text' : 'Other files';
+    clearPending();
     $('#drop').hidden = $('#text-form').hidden = true; $('#send-stage').hidden = false;
     if (buildEncoder()) setRunning(true);
   }
+  // Pasted files wait here, because a paste is easily the wrong clipboard and a QR code can be filmed at once.
+  let pending = [];                                  // [{ file, url }], url = preview of an image
+  function clearPending() {
+    for (const p of pending) if (p.url) URL.revokeObjectURL(p.url);
+    pending = [];
+    $('#pending').hidden = true; $('#p-list').replaceChildren();
+  }
+  function closePending() {
+    S.token++;                                       // a Send that is still reading the files must not go on
+    clearPending(); sendError('');
+    $('#drop').hidden = $('#text-form').hidden = false;
+  }
+  function addPending(files) {
+    S.token++; sendError('');
+    showTab('send');
+    for (const file of files) pending.push({ file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : '' });
+    $('#drop').hidden = $('#text-form').hidden = true; $('#pending').hidden = false;
+    showPending();
+    $('#btn-pending').focus();
+  }
+  function showPending() {
+    const n = pending.length, total = pending.reduce((sum, p) => sum + p.file.size, 0);
+    $('#p-title').textContent = (n > 1 ? n + ' files' : '1 file') + ' ready, ' + fmtBytes(total);
+    $('#p-list').replaceChildren(...pending.map((p) => {
+      const drop = document.createElement('button');
+      drop.type = 'button'; drop.className = 'btn'; drop.textContent = 'Remove'; drop.setAttribute('aria-label', 'Remove ' + p.file.name);
+      drop.onclick = () => {
+        S.token++;
+        if (p.url) URL.revokeObjectURL(p.url);
+        pending = pending.filter((q) => q !== p);
+        if (pending.length) { showPending(); $('#btn-pending').focus(); } else closePending();
+      };
+      const li = fileRow(p.file.name, fmtBytes(p.file.size), drop);
+      if (p.url) {
+        const img = document.createElement('img');
+        img.className = 'thumb'; img.alt = ''; img.onerror = () => img.remove(); img.src = p.url;
+        li.prepend(img);
+      }
+      return li;
+    }));
+  }
+  $('#btn-pending').onclick = () => { if (pending.length) loadFiles(pending.map((p) => p.file)); };
+  $('#btn-discard').onclick = closePending;
   const textIn = $('#text');
   const syncText = () => { $('#btn-text').disabled = !textIn.value.trim(); };
   // Text pasted or dropped anywhere on the start page lands in the box, to be looked at before it is sent.
@@ -13364,14 +13421,28 @@ const QRBeamCore = (() => {
     sendError('');
     beam(++S.token, { name: Core.TEXT_NAME, type: Core.TEXT_MIME }, new TextEncoder().encode(textIn.value), null);
   };
+  // Office programs put a picture of the copied cells or words next to the text: then the text is meant.
+  // A file manager does the opposite and adds the file's name as text: then the file is meant.
+  function pastedFiles(data) {
+    const files = Array.from(data.files), text = data.getData('text/plain').trim();
+    const picture = files.length === 1 && files[0].type.startsWith('image/') && text && !text.endsWith(files[0].name);
+    return picture ? [] : files;
+  }
   window.addEventListener('paste', (e) => {
-    if (e.target !== textIn && insertText(e.clipboardData && e.clipboardData.getData('text/plain'))) e.preventDefault();
+    if (!e.clipboardData || $('#panel-send').hidden || !$('#send-stage').hidden) return;
+    const files = pastedFiles(e.clipboardData);
+    if (files.length) { e.preventDefault(); addPending(files); return; }
+    const text = e.clipboardData.getData('text/plain');
+    if (text && pending.length) sendError('Text cannot travel together with files. Send or discard the files first.');
+    else if (e.target !== textIn && insertText(text)) e.preventDefault();
   });
   $('#file').onchange = (e) => {
     const files = Array.from(e.target.files);
     e.target.value = '';                             // so the same choice can be made again after an error
     if (files.length) loadFiles(files);
   };
+  // Dropped files start at once, unless pasted ones are waiting: then they join those.
+  const dropFiles = (files) => { if (pending.length) addPending(files); else loadFiles(files); };
   $('#btn-send').onclick = () => setRunning(!S.running);
   $('#btn-newfile').onclick = () => {
     const wasText = isText();
@@ -13381,7 +13452,7 @@ const QRBeamCore = (() => {
   };
   for (const ev of ['dragenter', 'dragover']) window.addEventListener(ev, (e) => { e.preventDefault(); $('#drop').classList.add('over'); });
   for (const ev of ['dragleave', 'drop']) window.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) $('#drop').classList.remove('over'); });
-  window.addEventListener('drop', (e) => { const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) loadFiles(f); else if (e.dataTransfer) insertText(e.dataTransfer.getData('text/plain')); });
+  window.addEventListener('drop', (e) => { const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) dropFiles(f); else if (e.dataTransfer) insertText(e.dataTransfer.getData('text/plain')); });
 
   const bsIn = $('#bs'), fpsIn = $('#fps'), eccIn = $('#ecc');
   function syncSettingUI() {
